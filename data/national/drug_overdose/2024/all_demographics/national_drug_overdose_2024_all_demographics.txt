@@ -1,0 +1,2 @@
+"Notes"	"State"	"State Code"	Deaths	Population	Crude Rate
+	"United States"	"US"	74831	335565022	22.3

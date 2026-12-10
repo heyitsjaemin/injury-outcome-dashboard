@@ -60,6 +60,14 @@ ui <- fluidPage(
       .main-panel { padding-left:20px; }
       .main-content { margin-bottom:50px; }
 
+      .national-panel {
+        margin:14px 0 18px; padding:12px 14px; background:#ffffff;
+        border-left:4px solid #00274c; border-radius:4px; box-shadow:0 1px 3px rgba(0,0,0,.08);
+      }
+      .national-panel h4 { margin:0 0 4px; font-size:16px; color:#00274c; }
+      .national-panel .national-note { margin:0 0 8px; font-size:12px; color:#777; }
+      .national-panel table { margin-bottom:0; }
+
       .scatter-section { padding:30px 40px; background:#f8fbff; border-top:3px solid #00274c; margin-top:20px; }
       .scatter-controls-row { display:flex; justify-content:center; margin-bottom:20px; }
       .scatter-controls-row .shiny-input-container { min-width:300px; }
@@ -172,6 +180,13 @@ ui <- fluidPage(
             choices  = available_options$injury_types,
             selected = head(available_options$injury_types, 1)
           ),
+          div(class = "national-panel",
+              tags$h4("National Total (United States)"),
+              tags$p(class = "national-note",
+                     "All 50 states + DC for the selected injury type, period and demographic ",
+                     "(CDC national dataset)."),
+              tableOutput("national_table")
+          ),
           tags$h4("Summary Statistics"),
           tableOutput("my_table")
         ),
@@ -228,7 +243,10 @@ ui <- fluidPage(
             tags$a(href = "https://data.cdc.gov/d/fpsi-y8tj", target = "_blank", "data.cdc.gov/d/fpsi-y8tj"),
             HTML("&nbsp;|&nbsp;"),
             "County dataset: ",
-            tags$a(href = "https://data.cdc.gov/d/psx4-wq38", target = "_blank", "data.cdc.gov/d/psx4-wq38")
+            tags$a(href = "https://data.cdc.gov/d/psx4-wq38", target = "_blank", "data.cdc.gov/d/psx4-wq38"),
+            HTML("&nbsp;|&nbsp;"),
+            "National dataset: ",
+            tags$a(href = "https://data.cdc.gov/d/t6u2-f84c", target = "_blank", "data.cdc.gov/d/t6u2-f84c")
           ),
           tags$p(
             tags$em(

@@ -5,9 +5,13 @@
 #
 # Layout expected under data/:
 #   data/{level}/{injury_type}/{period}/{demographic}/<file>.txt
-# where {level} is "state" or "county". Drop new CDC WONDER exports anywhere
-# under that hierarchy and re-run this script — the metadata columns
+# where {level} is "state", "county" or "national". Drop new CDC WONDER exports
+# anywhere under that hierarchy and re-run this script — the metadata columns
 # (injury_type, period, demographic) are read straight from the path.
+#
+# The environmental tables (env_by_state / env_by_county, written by
+# scripts/fetch_env.R) live in the same DB but are NOT derived from data/*.txt,
+# so this script carries them over instead of dropping them with the old DB.
 
 suppressPackageStartupMessages({
   library(DBI)
@@ -17,7 +21,18 @@ suppressPackageStartupMessages({
 data_dir <- "data"
 db_path  <- file.path(data_dir, "injury_outcomes.sqlite")
 
+ENV_TABLES    <- c("env_by_state", "env_by_county")
+preserved_env <- list()
+
 if (file.exists(db_path)) {
+  old_con <- tryCatch(dbConnect(RSQLite::SQLite(), db_path), error = function(e) NULL)
+  if (!is.null(old_con)) {
+    for (t in intersect(ENV_TABLES, dbListTables(old_con))) {
+      preserved_env[[t]] <- dbReadTable(old_con, t)
+      message("Preserving ", t, " (", nrow(preserved_env[[t]]), " rows) across the rebuild")
+    }
+    dbDisconnect(old_con)
+  }
   file.remove(db_path)
   message("Removed existing SQLite DB: ", db_path)
 }
@@ -135,6 +150,53 @@ if (is.null(county_manifest) || nrow(county_manifest) == 0) {
 dbWriteTable(con, "injury_by_county", injury_by_county, overwrite = TRUE)
 message("injury_by_county: ", nrow(injury_by_county), " rows written from ",
         if (is.null(county_manifest)) 0 else nrow(county_manifest), " file(s)")
+
+# ---- national ----
+# One "United States" row per injury_type x period x demographic, written by
+# fetch_cdc.R from the CDC national dataset in the state-file column layout
+# (State = "United States", State Code = "US").
+national_manifest <- discover_files("national")
+if (is.null(national_manifest) || nrow(national_manifest) == 0) {
+  warning("No national files found under data/national/ — injury_by_national will be empty ",
+          "(run ./fetch_cdc.sh --level national).")
+  injury_by_national <- data.frame(
+    injury_type = character(0), period = character(0), demographic = character(0),
+    geoid = character(0), name = character(0),
+    deaths = integer(0), population = integer(0), crude_rate = numeric(0),
+    stringsAsFactors = FALSE
+  )
+} else {
+  national_frames <- lapply(seq_len(nrow(national_manifest)), function(i) {
+    m   <- national_manifest[i, ]
+    raw <- read_wonder(m$path)
+    if (nrow(raw) == 0) return(NULL)
+    data.frame(
+      injury_type = m$injury_type,
+      period      = m$period,
+      demographic = m$demographic,
+      geoid       = raw$State.Code,
+      name        = raw$State,
+      deaths      = suppressWarnings(as.integer(raw$Deaths)),
+      population  = suppressWarnings(as.integer(raw$Population)),
+      crude_rate  = parse_rate(raw$Crude.Rate),
+      stringsAsFactors = FALSE
+    )
+  })
+  injury_by_national <- do.call(rbind, national_frames)
+}
+
+dbWriteTable(con, "injury_by_national", injury_by_national, overwrite = TRUE)
+message("injury_by_national: ", nrow(injury_by_national), " rows written from ",
+        if (is.null(national_manifest)) 0 else nrow(national_manifest), " file(s)")
+
+# ---- restore environmental tables ----
+for (t in names(preserved_env)) {
+  dbWriteTable(con, t, preserved_env[[t]], overwrite = TRUE)
+  message(t, ": ", nrow(preserved_env[[t]]), " rows restored")
+}
+if (length(preserved_env) == 0) {
+  message("No environmental tables to restore — run scripts/fetch_env.R to add them.")
+}
 
 dbDisconnect(con)
 message("Done. SQLite DB written to: ", db_path)

@@ -12,12 +12,30 @@ ruled out, so that path is not re-tried.
 
 **CDC Mapping Injury, Overdose, and Violence** (NCIPC / NCHS NVSS)
 
-| Level  | Socrata endpoint                                   |
-|--------|----------------------------------------------------|
-| State  | `https://data.cdc.gov/resource/fpsi-y8tj.json`     |
-| County | `https://data.cdc.gov/resource/psx4-wq38.json`     |
+| Level    | Socrata endpoint                                   |
+|----------|----------------------------------------------------|
+| State    | `https://data.cdc.gov/resource/fpsi-y8tj.json`     |
+| County   | `https://data.cdc.gov/resource/psx4-wq38.json`     |
+| National | `https://data.cdc.gov/resource/t6u2-f84c.json`     |
 
 No API key required. Data are updated weekly by CDC. Coverage: 2019–present.
+
+### National dataset
+
+The national dataset has one row per `intent` × `period`, where `period` is a
+timestamp and `type` is `year`, `month` or `TTM` (trailing twelve months). The
+fetcher keeps only `type = 'year'` rows (filtered with
+`date_extract_y(period) = <year>`) and writes each as a single `United States`
+row (State Code `US`) in the **state** column layout, so `setup_db.R` reads it
+with the same parser into the `injury_by_national` table.
+
+Use this file for U.S. totals rather than summing the state file: CDC's national
+count equals the sum of the 51 state rows (50 states + DC) *except* where a state
+count is suppressed (1–9 deaths), e.g. firearm homicide 2019–2021 and firearm
+suicide 2020, where the sum falls short by the hidden counts. The national
+dataset also runs a year ahead of the state/county datasets (it already carries
+a provisional 2025 row); the fetcher only pulls the years in `VALID_PERIODS`, so
+the three levels stay aligned.
 
 ### Injury type mapping
 
@@ -40,8 +58,9 @@ throughout the app. True zeros (`count_sup == "0"`) are kept as-is.
 ### Usage
 
 ```bash
-./fetch_cdc.sh                                    # all types, all years (2019–2024), state + county
+./fetch_cdc.sh                                    # all types, all years (2019–2024), state + county + national
 ./fetch_cdc.sh --level state                      # state only
+./fetch_cdc.sh --level national                   # U.S. totals only
 ./fetch_cdc.sh --injury Drug_OD --period 2023     # one type / one year
 ./fetch_cdc.sh --level county --injury FA_Deaths  # county, one type, all years
 ```
@@ -50,12 +69,14 @@ Flag reference:
 
 | Flag       | Values                                                    | Default |
 |------------|-----------------------------------------------------------|---------|
-| `--level`  | `state`, `county`, `both`                                 | `both`  |
+| `--level`  | `state`, `county`, `national`, `all` (state + county + national), `both` (state + county) | `all` |
 | `--injury` | `all`, `Drug_OD`, `All_Suicide`, `All_Homicide`, `FA_Deaths`, `FA_Homicide`, `FA_Suicide` | `all` |
 | `--period` | `all`, `2019` – `2024`                                    | `all`   |
 
 Output is written to `data/{level}/{injury_type}/{period}/all_demographics/`.  
-Run `./run.sh` afterward to rebuild the SQLite DB and restart the app.
+Run `./run.sh` afterward to rebuild the SQLite DB and restart the app. The rebuild
+keeps the environmental tables (section 2), so `fetch_env.sh` does not need to be
+re-run after it.
 
 > **Adding a year beyond 2024:** `--period` is validated against the hard-coded
 > `VALID_PERIODS` vector in `scripts/fetch_cdc.R`. Add the new year to that list

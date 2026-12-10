@@ -14,6 +14,7 @@ server <- function(input, output, session) {
     cat("\n=== BOOT: GLOBALS SUMMARY ===\n")
     cat("[overdose_state]  rows:", if (exists("overdose_state"))  nrow(overdose_state)  else NA, "\n")
     cat("[overdose_county] rows:", if (exists("overdose_county")) nrow(overdose_county) else NA, "\n")
+    cat("[overdose_national] rows:", if (exists("overdose_national") && !is.null(overdose_national)) nrow(overdose_national) else NA, "\n")
     cat("[usa_states]      rows:", if (exists("usa_states"))      nrow(usa_states)      else NA, "\n")
     cat("[usa_counties]    rows:", if (exists("usa_counties"))    nrow(usa_counties)    else NA, "\n\n")
   })
@@ -209,16 +210,23 @@ server <- function(input, output, session) {
     if (nrow(row) == 0) return(data.frame(Field = "State not found", Value = ""))
     crude   <- suppressWarnings(as.numeric(row$CRUDE_RATE))
     deaths  <- suppressWarnings(as.numeric(row$DEATHS))
-    nat_avg <- mean(suppressWarnings(as.numeric(d$CRUDE_RATE)), na.rm = TRUE)
     est_pop <- if (is.finite(crude) && crude > 0) round((deaths * 1e5) / crude) else NA
+
+    # Share of the U.S. total for the same injury type / period / demographic
+    nat   <- national_stats()
+    share <- if (!is.null(nat) && is.finite(nat$DEATHS) && nat$DEATHS > 0 && is.finite(deaths)) {
+      paste0(formatC(100 * deaths / nat$DEATHS, format = "f", digits = 1), "%")
+    } else {
+      "Not Available"
+    }
     
     data.frame(
-      Field = c("National Average", "State", "Crude Death Rate", "Total Deaths", "Total Population"),
+      Field = c("State", "Crude Death Rate", "Total Deaths", "Share of U.S. Deaths", "Total Population"),
       Value = c(
-        formatC(nat_avg, format = "f", digits = 2),
         row$NAME,
         formatC(crude,  format = "f", digits = 2),
         formatC(deaths, format = "f", big.mark = ",", digits = 0),
+        share,
         ifelse(is.na(est_pop), "Not Available",
                formatC(est_pop, format = "f", big.mark = ",", digits = 0))
       ),
@@ -261,6 +269,41 @@ server <- function(input, output, session) {
   output$my_table <- renderTable({
     if (input$level == "state") state_summary() else county_summary()
   })
+
+  # ------------------------------
+  # National total (United States) for the same selection
+  # ------------------------------
+  # Comes from the CDC national dataset (data/national/**, table injury_by_national),
+  # not from summing the map: CDC's U.S. figure includes DC and is unaffected by
+  # the 1–9 death suppression applied to some state rows.
+  national_stats <- reactive({
+    req(input$var, input$selected_period, input$demographics)
+    tbl <- if (exists("overdose_national")) overdose_national else NULL
+    lookup_national(tbl, input$var, input$selected_period, input$demographics)
+  })
+
+  national_summary <- reactive({
+    fields <- c("Total Deaths", "Crude Death Rate", "Total Population")
+    row <- national_stats()
+    if (is.null(row)) {
+      return(data.frame(Field = fields, Value = rep("Not Available", 3), stringsAsFactors = FALSE))
+    }
+    fmt_count <- function(x) {
+      if (is.na(x)) "Not Available" else formatC(x, format = "f", big.mark = ",", digits = 0)
+    }
+    data.frame(
+      Field = fields,
+      Value = c(
+        fmt_count(row$DEATHS),
+        if (is.na(row$CRUDE_RATE) || row$CRUDE_RATE < 0) "Not Available"
+        else formatC(row$CRUDE_RATE, format = "f", digits = 2),
+        fmt_count(row$POPULATION)
+      ),
+      stringsAsFactors = FALSE
+    )
+  })
+
+  output$national_table <- renderTable({ national_summary() })
   
   # ------------------------------
   # Map output (switch by level)

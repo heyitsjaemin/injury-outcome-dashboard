@@ -57,7 +57,7 @@ cd ~/injury_outcome_dashboard
 #      fetch_cdc.R : add "2025" to VALID_PERIODS
 #      fetch_env.R : set VALID_YEARS <- 2019:2025
 
-# 2. Pull the new year of CDC injury data (all types, state + county)
+# 2. Pull the new year of CDC injury data (all types; state, county and national)
 ./fetch_cdc.sh --period 2025
 
 # 3. Refresh NOAA environmental data (re-pulls all years, adds the new one)
@@ -91,8 +91,11 @@ It's an interactive R Shiny app that maps U.S. injury mortality at the **state**
 - **Standard choropleth** — crude death rate per 100,000, shaded in quintile bins.
 - **Hotspot map** — a Gi\* spatial-cluster analysis that flags statistically hot and
   cold regions.
+- **National Total panel** — total deaths, crude rate and population for the whole
+  U.S. (all 50 states + DC) for the current selection, taken from the CDC national
+  dataset so it matches the CDC site rather than a sum of the map.
 - **Click-to-select** — click any state or county to fill a summary panel (rate,
-  deaths, population, and the national average for context).
+  deaths, population, and, for a state, its share of all U.S. deaths).
 - **Environmental regression panel** — a scatter plot of the selected injury rate
   against annual mean temperature or total precipitation, with plain-language
   statistics and a built-in check that hides the numbers when the sample is too small.
@@ -114,8 +117,8 @@ added (Section 8.2).
 | Thing | Location | Notes |
 |:-----|:-------------------|:--------------------|
 | Source code | `~/injury_outcome_dashboard` on Great Lakes | Keep it at this exact path — the shell scripts hard-code it (see below). |
-| Raw injury data | `data/{level}/.../*.txt` | One tab-separated file per level, injury type, and year (full path pattern in Section 3). Written by `fetch_cdc.sh`. |
-| Generated database | `data/injury_outcomes.sqlite` | Built from the `.txt` files by `setup_db.R`; also holds the two environmental tables. This is the file the app actually reads. |
+| Raw injury data | `data/{level}/.../*.txt` | One tab-separated file per level (`state`, `county`, `national`), injury type, and year (full path pattern in Section 3). Written by `fetch_cdc.sh`. The national file is a single `United States` row. |
+| Generated database | `data/injury_outcomes.sqlite` | Built from the `.txt` files by `setup_db.R`; also holds the two environmental tables, which a rebuild carries over. This is the file the app actually reads. |
 | Map shapefiles | `usa_states_s.rds`, `usa_counties_s.rds` | Pre-simplified boundaries under `data/`. Static — you'll almost never touch these. |
 | shinyapps.io account | `ipcapp` | App id and URL live in a `.dcf` file under `rsconnect/` (see Section 6). |
 | Deploy credentials | `register_account.sh` | Git-ignored, never committed. Holds the live shinyapps.io token and secret. See Section 9. |
@@ -311,11 +314,12 @@ cd ~/injury_outcome_dashboard
 ./fetch_cdc.sh --period 2025
 ```
 
-This pulls all six injury types, at both state and county level, for that year, and
-writes them under `data/{level}/{injury_type}/2025/all_demographics/`. Watch the
+This pulls all six injury types, at state, county and national level, for that year,
+and writes them under `data/{level}/{injury_type}/2025/all_demographics/`. Watch the
 output:
 
-- Lines like `wrote 51 rows -> data/state/drug_overdose/2025/...` mean it worked.
+- Lines like `wrote 51 rows -> data/state/drug_overdose/2025/...` mean it worked
+  (`wrote 1 row -> data/national/...` is the U.S. total behind the National Total panel).
 - `no state data returned` / `no county data returned` for *every* type means the CDC
   hasn't published that year yet — stop here and come back later.
 

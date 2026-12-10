@@ -40,7 +40,8 @@ The data backend is intentionally **file-driven**: adding a new dataset does **n
 - **Filter dropdowns** — Injury Type, Demographics, Period (year). The choices are populated automatically from whatever data is present in `data/`.
 - **State selector** (only active in county view) — pick which state's counties to show.
 - **Click-to-select** — clicking any state or county updates the summary statistics panel.
-- **Summary statistics** — crude rate, total deaths, total population, national average for context.
+- **National Total panel** — total deaths, crude death rate and population for the whole U.S. (all 50 states + DC) for the selected injury type, period and demographic. These come from the CDC *national* dataset, not from summing the map, so they match the figures on the CDC Mapping Injury, Overdose, and Violence site.
+- **Summary statistics** — for the clicked state or county: crude rate, total deaths, total population, and (state view) the state's share of all U.S. deaths.
 - **Scatter / regression panel** — compares the crude rate for the selected injury type and year against an environmental variable (Annual Mean Temperature °F or Annual Total Precipitation inches), sourced from NOAA nClimDiv. Works at both state and county level. Each point is one state or county; the panel shows OLS slope, R², Pearson r, and p-value with plain-language interpretations specific to the selected injury type and level. A three-tier data-sufficiency system gates the statistics:
   - **n < 10**: regression blocked — "Not enough data for meaningful statistical analysis."
   - **10 ≤ n < 30**: statistics shown with a yellow "Limited data" caution banner.
@@ -71,7 +72,7 @@ data/{level}/{injury_type}/{period}/{demographic}/<file>.txt
 
 | Component | What it means | Allowed values |
 |-----------|---------------|----------------|
-| `{level}` | Geographic granularity | `state` or `county` |
+| `{level}` | Geographic granularity | `state`, `county` or `national` (a national file holds one `United States` row, State Code `US`, in the state column layout) |
 | `{injury_type}` | The injury / cause | snake_case (e.g. `unintentional_drug_overdose`, `firearm_suicide`, `motor_vehicle`) |
 | `{period}` | The year (or time window) | A simple string, typically a year (e.g. `2022`, `2023`, `2024`) |
 | `{demographic}` | The demographic slice | snake_case (e.g. `all_demographics`, `male`, `female`, `white`, `black_or_african_american`, `hispanic_or_latino`, `age_25_34_years`) |
@@ -269,11 +270,15 @@ You can narrow the fetch with flags:
 ./fetch_cdc.sh --period 2024              # latest year only
 ./fetch_cdc.sh --injury Drug_OD           # one injury type
 ./fetch_cdc.sh --level state              # state level only
-./fetch_cdc.sh --injury Drug_OD --period 2024 --level both
+./fetch_cdc.sh --level national           # U.S. totals only (National Total panel)
+./fetch_cdc.sh --injury Drug_OD --period 2024 --level all
 ```
 
 Available `--injury` values: `Drug_OD`, `All_Suicide`, `All_Homicide`, `FA_Deaths`, `FA_Homicide`, `FA_Suicide`, or `all` (default).  
-Available `--period` values: `2019`–`2024`, or `all` (default).
+Available `--period` values: `2019`–`2024`, or `all` (default).  
+Available `--level` values: `state`, `county`, `national`, `all` (default: all three), or `both` (state + county).
+
+The national level pulls the CDC *Mapping Injury, Overdose, and Violence – National* dataset (`t6u2-f84c`) and writes one `United States` row per injury type and year under `data/national/`. The dashboard's National Total panel reads these rows directly; it does not sum the state file, because CDC's U.S. total already accounts for the 1–9 death suppression that hides a few state counts (e.g. firearm homicide 2019–2021).
 
 > **Adding a year beyond 2024:** `--period` is validated against a hard-coded list, `VALID_PERIODS`, in `scripts/fetch_cdc.R`. Add the new year there *before* fetching, or the script refuses it. You must also add the same year to `VALID_YEARS` in `scripts/fetch_env.R` (see [Section 5.3](#53-refreshing-environmental-data-from-noaa-fetch_envsh)), otherwise the new year's climate rows are filtered out and the scatter panel has no points for it. The full yearly procedure is in [`docs/OPERATIONS_MANUAL.md`](docs/OPERATIONS_MANUAL.md) Section 7.
 
@@ -287,7 +292,7 @@ The scatter panel uses annual mean temperature (°F) and total precipitation (in
 ./fetch_env.sh
 ```
 
-This takes about 30–60 seconds (two file downloads). It writes `env_by_state` and `env_by_county` tables directly into `data/injury_outcomes.sqlite` — no DB rebuild needed afterward. Restart the app to pick up the new values.
+This takes about 30–60 seconds (two file downloads). It writes `env_by_state` and `env_by_county` tables directly into `data/injury_outcomes.sqlite` — no DB rebuild needed afterward. Restart the app to pick up the new values. (`setup_db.R` carries these two tables over whenever it rebuilds the DB, so a later rebuild does not wipe them.)
 
 > **Note:** `fetch_env.R` filters to a hard-coded `VALID_YEARS` range (currently `2019:2024`). To include a new year, extend that range — otherwise the year is dropped before it reaches the database. NOAA nClimDiv also covers only the 48 continental states, so Alaska and Hawaii never get environmental points.
 
@@ -313,6 +318,7 @@ injury_outcome_dashboard/
 ├── fetch_env.sh         # Load R module + run scripts/fetch_env.R
 ├── install_packages.sh  # Installs missing R packages on Great Lakes
 ├── deploy.sh            # Deploys to shinyapps.io
+├── .rscignore           # Kept out of the shinyapps.io bundle: docs/, credentials, notes
 │
 ├── docs/
 │   ├── OPERATIONS_MANUAL.md     # Maintainer manual: setup, annual update, deploy, handoff
@@ -333,11 +339,17 @@ injury_outcome_dashboard/
 │   │           └── {demographic}/
 │   │               └── state_*.txt
 │   │
-│   └── county/                  # Raw injury .txt files (written by fetch_cdc.sh)
+│   ├── county/                  # Raw injury .txt files (written by fetch_cdc.sh)
+│   │   └── {injury_type}/
+│   │       └── {period}/
+│   │           └── {demographic}/
+│   │               └── county_*.txt
+│   │
+│   └── national/                # One "United States" row per injury type & year (fetch_cdc.sh --level national)
 │       └── {injury_type}/
 │           └── {period}/
 │               └── {demographic}/
-│                   └── county_*.txt
+│                   └── national_*.txt
 │
 ├── www/                 # Static assets served by Shiny (images, etc.)
 ├── rsconnect/           # shinyapps.io deployment metadata
@@ -369,11 +381,11 @@ The app loads everything once at startup in `global.R`, then `server.R` filters 
 
 **`setup_db.R` discovery logic**
 
-For each level (`state`, `county`) the script lists `.txt` files under `data/{level}/` recursively, expects them at exactly four sub-levels deep (`injury_type/period/demographic/file.txt`), parses those four tokens straight off the path, reads the tab-separated export, and writes a row per record with those tokens as metadata columns. Files at the wrong depth are skipped with a warning.
+For each level (`state`, `county`, `national`) the script lists `.txt` files under `data/{level}/` recursively, expects them at exactly four sub-levels deep (`injury_type/period/demographic/file.txt`), parses those four tokens straight off the path, reads the tab-separated export, and writes a row per record with those tokens as metadata columns (tables `injury_by_state`, `injury_by_county`, `injury_by_national`). Files at the wrong depth are skipped with a warning. Before deleting the old DB it reads the `env_by_state` / `env_by_county` tables and writes them back afterwards, so a rebuild never loses the climate data.
 
 **`fetch_cdc.R` / `fetch_env.R` data pipeline**
 
-`fetch_cdc.R` queries the CDC's public Socrata API (`data.cdc.gov`) for the *Mapping Injury, Overdose, and Violence* dataset (state ID `fpsi-y8tj`, county ID `psx4-wq38`). For each `(injury, year)` combination it writes a tab-separated `.txt` file into `data/{level}/{injury_type}/{period}/all_demographics/`, which `setup_db.R` picks up on the next app start.
+`fetch_cdc.R` queries the CDC's public Socrata API (`data.cdc.gov`) for the *Mapping Injury, Overdose, and Violence* dataset (state ID `fpsi-y8tj`, county ID `psx4-wq38`, national ID `t6u2-f84c`). For each `(injury, year)` combination it writes a tab-separated `.txt` file into `data/{level}/{injury_type}/{period}/all_demographics/`, which `setup_db.R` picks up on the next app start. The national dataset is keyed by a timestamp `period` and a `type` of `year`, `month` or `TTM`; the fetcher keeps the annual row only.
 
 `fetch_env.R` downloads two fixed-width files from the NOAA NCEI nClimDiv FTP (`climdiv-tmpccy`, `climdiv-pcpncy`), parses monthly county values, computes annual mean temperature and total precipitation, and writes `env_by_state` / `env_by_county` directly into the existing SQLite DB. No DB rebuild is needed after running it.
 

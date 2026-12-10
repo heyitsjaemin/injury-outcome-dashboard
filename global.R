@@ -23,8 +23,9 @@ db_path <- "data/injury_outcomes.sqlite"
 
 data_changed_since_db <- function(db_path) {
   txt_files <- c(
-    list.files("data/state",  pattern = "\\.txt$", recursive = TRUE, full.names = TRUE),
-    list.files("data/county", pattern = "\\.txt$", recursive = TRUE, full.names = TRUE)
+    list.files("data/state",    pattern = "\\.txt$", recursive = TRUE, full.names = TRUE),
+    list.files("data/county",   pattern = "\\.txt$", recursive = TRUE, full.names = TRUE),
+    list.files("data/national", pattern = "\\.txt$", recursive = TRUE, full.names = TRUE)
   )
   if (length(txt_files) == 0) return(FALSE)        # no source data; nothing to rebuild from
   if (!file.exists(db_path))  return(TRUE)         # DB missing but files exist
@@ -60,8 +61,9 @@ db_con <- tryCatch({
 })
 
 # ---- 4. Load overdose tables (long format with metadata columns) ----
-overdose_state  <- NULL
-overdose_county <- NULL
+overdose_state    <- NULL
+overdose_county   <- NULL
+overdose_national <- NULL
 
 if (!is.null(db_con)) {
   tryCatch({
@@ -94,8 +96,29 @@ if (!is.null(db_con)) {
       ) %>%
       filter(STATE != "District of Columbia")
 
+    # National totals: one "United States" row per injury_type x period x demographic,
+    # from the CDC national dataset (includes DC). A DB built before this table
+    # existed won't have it; the National Total panel then shows "Not Available".
+    if (dbExistsTable(db_con, "injury_by_national")) {
+      overdose_national <- dbReadTable(db_con, "injury_by_national") %>%
+        rename(
+          INJURY_TYPE = injury_type,
+          PERIOD      = period,
+          DEMOGRAPHIC = demographic,
+          GEOID       = geoid,
+          NAME        = name,
+          DEATHS      = deaths,
+          POPULATION  = population,
+          CRUDE_RATE  = crude_rate
+        )
+    } else {
+      message("injury_by_national not found — run ./fetch_cdc.sh --level national, ",
+              "then FORCE_DB_REBUILD=1 ./run.sh")
+    }
+
     message("Tables loaded — state rows: ", nrow(overdose_state),
-            ", county rows: ", nrow(overdose_county))
+            ", county rows: ", nrow(overdose_county),
+            ", national rows: ", if (is.null(overdose_national)) 0 else nrow(overdose_national))
   }, error = function(e) {
     warning("Could not read tables from SQLite: ", e$message)
   })
@@ -181,6 +204,22 @@ compute_hotspot <- function(spatial_data) {
     labels = c("Cold Spot", "Neutral", "Hot Spot")
   )
   return(spatial_data)
+}
+
+# Look up the national (United States) row for one dropdown selection.
+# Returns a one-row data.frame with numeric DEATHS / POPULATION / CRUDE_RATE,
+# or NULL when the national table is missing or has no matching row.
+lookup_national <- function(tbl, injury_type, period, demographic) {
+  if (is.null(tbl) || nrow(tbl) == 0) return(NULL)
+  idx <- which(tbl$INJURY_TYPE == injury_type &
+               tbl$PERIOD      == period &
+               tbl$DEMOGRAPHIC == demographic)
+  if (length(idx) == 0) return(NULL)
+  row <- tbl[idx[1], , drop = FALSE]
+  row$DEATHS     <- suppressWarnings(as.numeric(row$DEATHS))
+  row$POPULATION <- suppressWarnings(as.numeric(row$POPULATION))
+  row$CRUDE_RATE <- suppressWarnings(as.numeric(row$CRUDE_RATE))
+  row
 }
 
 # ---- 9. Clean up connection on app stop ----

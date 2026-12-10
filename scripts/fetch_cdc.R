@@ -4,15 +4,21 @@
 # that ./run.sh picks them up automatically on next start.
 #
 # Data sources (updated weekly by CDC):
-#   State:  https://data.cdc.gov/resource/fpsi-y8tj  (Mapping Injury, Overdose, and Violence - State)
-#   County: https://data.cdc.gov/resource/psx4-wq38  (Mapping Injury, Overdose, and Violence - County)
+#   State:    https://data.cdc.gov/resource/fpsi-y8tj  (Mapping Injury, Overdose, and Violence - State)
+#   County:   https://data.cdc.gov/resource/psx4-wq38  (Mapping Injury, Overdose, and Violence - County)
+#   National: https://data.cdc.gov/resource/t6u2-f84c  (Mapping Injury, Overdose, and Violence - National)
 #
 # Usage:
 #   Rscript fetch_cdc.R                         # fetch everything
 #   Rscript fetch_cdc.R --level state           # state only
+#   Rscript fetch_cdc.R --level national        # U.S. totals only
 #   Rscript fetch_cdc.R --injury Drug_OD        # one injury type
 #   Rscript fetch_cdc.R --period 2023           # one year
-#   Rscript fetch_cdc.R --injury Drug_OD --period 2023 --level both
+#   Rscript fetch_cdc.R --injury Drug_OD --period 2023 --level all
+#
+# Level options (--level):
+#   all (default) = state + county + national, state, county, national,
+#   both = state + county (kept for backward compatibility)
 #
 # Injury type options (--injury):
 #   all (default), Drug_OD, All_Suicide, All_Homicide, FA_Deaths, FA_Homicide, FA_Suicide
@@ -23,6 +29,8 @@
 #
 # Output path convention:
 #   data/{level}/{injury_type}/{period}/all_demographics/{level}_{injury_type}_{period}_all_demographics.txt
+#   National files hold a single "United States" row (State Code "US") in the
+#   same column layout as the state files, so setup_db.R reads them the same way.
 #
 # Dependencies: jsonlite (bundled with Rgeospatial module)
 
@@ -34,6 +42,7 @@ suppressPackageStartupMessages(library(jsonlite))
 
 STATE_API  <- "https://data.cdc.gov/resource/fpsi-y8tj.json"
 COUNTY_API <- "https://data.cdc.gov/resource/psx4-wq38.json"
+NATIONAL_API <- "https://data.cdc.gov/resource/t6u2-f84c.json"
 
 # API intent value → folder/file name used in data/ hierarchy
 INTENT_MAP <- c(
@@ -77,12 +86,13 @@ get_arg <- function(flag, default) {
   args[i + 1]
 }
 
-arg_level  <- get_arg("--level",  "both")
+arg_level  <- get_arg("--level",  "all")
 arg_injury <- get_arg("--injury", "all")
 arg_period <- get_arg("--period", "all")
 
-if (!arg_level %in% c("state", "county", "both"))
-  stop("--level must be state, county, or both")
+if (!arg_level %in% c("state", "county", "national", "all", "both"))
+  stop("--level must be one of: all (default; state + county + national), state, county, national, ",
+       "or both (state + county)")
 
 target_intents <- if (arg_injury == "all") names(INTENT_MAP) else {
   if (!arg_injury %in% names(INTENT_MAP))
@@ -96,8 +106,9 @@ target_periods <- if (arg_period == "all") VALID_PERIODS else {
   arg_period
 }
 
-do_state  <- arg_level %in% c("state",  "both")
-do_county <- arg_level %in% c("county", "both")
+do_state    <- arg_level %in% c("state",    "both", "all")
+do_county   <- arg_level %in% c("county",   "both", "all")
+do_national <- arg_level %in% c("national", "all")
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -140,6 +151,14 @@ is_suppressed <- function(x) {
 
 pad_fips <- function(x, width) formatC(as.integer(x), width = width, flag = "0")
 
+# Integer-looking text without scientific notation ("13000000", never "1.3e+07").
+# NA becomes "" (blank cell).
+fmt_int <- function(x) {
+  out <- format(round(x), scientific = FALSE, trim = TRUE)
+  out[is.na(x)] <- ""
+  out
+}
+
 ensure_dir <- function(path) {
   if (!dir.exists(path)) dir.create(path, recursive = TRUE)
 }
@@ -162,11 +181,11 @@ write_state_file <- function(rows, injury_type, period) {
   rate    <- suppressWarnings(as.numeric(rows$rate))
   suppr   <- is_suppressed(rows$count_sup)
 
-  deaths <- ifelse(suppr, "", as.character(as.integer(count)))
+  deaths <- ifelse(suppr, "", fmt_int(count))
   pop    <- ifelse(
     suppr | is.na(count) | is.na(rate) | rate == 0,
     "",
-    as.character(round(count * 1e5 / rate))
+    fmt_int(count * 1e5 / rate)
   )
   crude  <- ifelse(suppr, "Unreliable", ifelse(is.na(rate), "", as.character(round(rate, 1))))
 
@@ -210,11 +229,11 @@ write_county_file <- function(rows, injury_type, period) {
   rate   <- suppressWarnings(as.numeric(rows$rate))
   suppr  <- is_suppressed(rows$count_sup)
 
-  deaths <- ifelse(suppr, "", as.character(as.integer(count)))
+  deaths <- ifelse(suppr, "", fmt_int(count))
   pop    <- ifelse(
     suppr | is.na(count) | is.na(rate) | rate == 0,
     "",
-    as.character(round(count * 1e5 / rate))
+    fmt_int(count * 1e5 / rate)
   )
   crude  <- ifelse(suppr, "Unreliable", ifelse(is.na(rate), "", as.character(round(rate, 1))))
 
@@ -235,6 +254,40 @@ write_county_file <- function(rows, injury_type, period) {
   data_lines <- apply(df, 1, paste, collapse = "\t")
   writeLines(c(header, data_lines), out_file)
   message("    wrote ", nrow(rows), " rows → ", out_file)
+}
+
+# ---------------------------------------------------------------------------
+# Write national .txt
+# ---------------------------------------------------------------------------
+# The national dataset has one row per intent x period with `type` = "year",
+# "month" or "TTM" (trailing twelve months) and `period` as a timestamp. We keep
+# the annual row only and write it as a single "United States" row in the state
+# column layout. CDC's national count already accounts for state-level
+# suppression, so it is preferred over summing the state file.
+
+write_national_file <- function(rows, injury_type, period) {
+  out_dir  <- file.path("data", "national", injury_type, period, "all_demographics")
+  out_file <- file.path(out_dir, paste0("national_", injury_type, "_", period, "_all_demographics.txt"))
+  ensure_dir(out_dir)
+
+  if ("type" %in% names(rows)) rows <- rows[rows$type == "year", , drop = FALSE]
+  if (nrow(rows) != 1) {
+    warning("Expected exactly one national 'year' row for ", injury_type, " / ", period,
+            " but got ", nrow(rows), " — skipping.")
+    return(invisible(FALSE))
+  }
+
+  count <- suppressWarnings(as.numeric(rows$count))
+  rate  <- suppressWarnings(as.numeric(rows$rate))
+  pop   <- if (is.na(count) || is.na(rate) || rate == 0) "" else fmt_int(count * 1e5 / rate)
+  crude <- if (is.na(rate)) "" else as.character(round(rate, 1))
+
+  header <- paste('"Notes"', '"State"', '"State Code"', "Deaths", "Population", "Crude Rate",
+                  sep = "\t")
+  line   <- paste("", '"United States"', '"US"', fmt_int(count), pop, crude, sep = "\t")
+  writeLines(c(header, line), out_file)
+  message("    wrote 1 row → ", out_file)
+  invisible(TRUE)
 }
 
 # ---------------------------------------------------------------------------
@@ -268,6 +321,17 @@ for (intent in target_intents) {
         total_files <- total_files + 1
       } else {
         message("    no county data returned")
+      }
+    }
+
+    if (do_national) {
+      # national `period` is a timestamp, so filter on its year; keep annual rows only
+      where_nat <- paste0("intent='", intent, "' AND type='year' AND date_extract_y(period)=", period)
+      rows <- fetch_all(NATIONAL_API, where_nat)
+      if (!is.null(rows) && nrow(rows) > 0) {
+        if (isTRUE(write_national_file(rows, injury_type, period))) total_files <- total_files + 1
+      } else {
+        message("    no national data returned")
       }
     }
   }
